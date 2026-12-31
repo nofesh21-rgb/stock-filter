@@ -22,6 +22,14 @@ jobs:
       url: ${{ steps.page.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - run: |
+          pick() {
+            f=$(ls | grep -iE "$1" | grep -vx "$2" | sort -V | tail -1)
+            [ -z "$f" ] || git mv -f -- "$f" "$2"
+            ls | grep -iE "$1" | grep -vx "$2" | while IFS= read -r x; do git rm -qf -- "$x"; done
+          }
+          pick 'scan.*\.py$' scan.py
+          pick 'index.*\.html$' index.html
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -31,6 +39,7 @@ jobs:
         env:
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+          SEC_EMAIL: ${{ secrets.SEC_EMAIL }}
           SITE_PASS: ${{ secrets.SITE_PASS }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       - if: steps.scan.outputs.skip != 'true'
