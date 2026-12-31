@@ -17,9 +17,8 @@ PRICE = (0.5, 20)        # نطاق سعر أسهم المضاربة
 LIVE_PRICE = (0.5, 10)   # نطاق السعر وقت السوق
 LIVE_USD = 1_000_000     # أقل سيولة وقت السوق $
 LIVE_RV = 2              # السيولة كم ضعف المعتاد لنفس الوقت
-LIVE_RSI = 40            # أعلى RSI يومي لقائمة الدعم
+LIVE_RSI = 60            # RSI اليومي لازم يكون فوقه
 PEAK_DAYS = 20           # القمة السابقة: أعلى سعر في آخر كم جلسة
-NEAR_SUP = 1.05          # أبعد مسافة فوق الدعم (5%)
 OFFER_DAYS = 90          # الطرح خلال كم يوم يستبعد السهم
 MCAP = (2, 50)           # الماركت كاب بالمليون
 SHORT_MAX = 20_000
@@ -680,34 +679,17 @@ def breakout(r, b, hist, lv):
     """اختراق أعلى سعر في آخر 20 جلسة مع زخم. يرجع None إذا ما ينطبق"""
     peak = max(x[2] for x in hist[-PEAK_DAYS:])
     p = r["p"]
-    if not (p > peak and p >= r["vw"] and p >= r["hi"] * 0.9):
+    if not (p > peak and p >= r["vw"] and p >= r["hi"] * 0.9 and r["rsi"] > LIVE_RSI):
         return None
-    past = rsi([x[4] for x in hist])[-20:]
     wall = max((z[1] for z in lv if r["prev"] < z[0] < p), default=0)
-    return {"peak": r4(peak), "low_rsi": round(min(past), 1), "wall": wall,
+    sup = max((z for z in lv if z[0] <= r["prev"]), key=lambda z: z[0], default=None)   # الدعم قبل الاختراق
+    return {"peak": r4(peak), "wall": wall, "sup": sup,
             "ck": [int(r["rv"] >= 2 * LIVE_RV), int(len(b) >= 3 and all(x[4] > peak for x in b[-3:])), int(wall >= 3),
-                   int(r["room"] is None or r["room"] >= 10), int(min(past) <= LIVE_RSI)]}
-
-
-def bounce(r, b, hist, lv):
-    """محافظ على دعم يومي و RSI منخفض. يرجع None إذا ما ينطبق"""
-    p = r["p"]
-    near = [z for z in lv if z[1] >= 2 and z[0] <= p <= z[0] * NEAR_SUP]
-    if r["rsi"] > LIVE_RSI or not near:
-        return None
-    z = max(near, key=lambda x: (x[1], x[0]))
-    held = 0
-    for x in reversed(hist):
-        if x[4] < z[0]:
-            break
-        held += 1
-    return {"sup": z, "held": held,
-            "ck": [int(r["rv"] >= 2 * LIVE_RV), int(z[1] >= 3), int(min(x[3] for x in b) >= z[0] * 0.98), int(p >= r["vw"]),
-                   int(r["room"] is None or r["room"] >= 10)]}
+                   int(sup is not None and min(x[3] for x in b) >= sup[0] * 0.98), int(r["room"] is None or r["room"] >= 10)]}
 
 
 def market(day, ses, D, names, sec, sp, sh, st, op, cl):
-    """وقت السوق: قائمة اختراق وقائمة دعم، والأكثر سيولة، ونتيجة أسهم البري"""
+    """وقت السوق: أسهم اخترقت القمة السابقة بزخم، والأكثر سيولة، ونتيجة أسهم البري"""
     rows, k, cand = session_rows(day, ses, D, names), pace(op, cl), []
     for r in rows:
         r["rv"] = round(r["rv"] / k, 1)
@@ -715,10 +697,9 @@ def market(day, ses, D, names, sec, sp, sh, st, op, cl):
         old = [x for x in D[r["s"]] if x[0] < day]
         if not (LIVE_PRICE[0] <= r["p"] <= LIVE_PRICE[1] and r["usd"] >= LIVE_USD and r["rv"] >= LIVE_RV) or len(old) < 30:
             continue
-        # فرز مبدئي على 75 يوم، والحساب الدقيق تحت على سنة كاملة
-        if r["p"] > max(x[2] for x in old[-PEAK_DAYS:]) or rsi([x[4] for x in old] + [r["p"]])[-1] <= LIVE_RSI + 10:
+        if r["p"] > max(x[2] for x in old[-PEAK_DAYS:]):
             cand.append(r)
-    hist, found = year([r["s"] for r in cand], day), {"brk": [], "sup": []}
+    hist, found = year([r["s"] for r in cand], day), []
     for r in cand:
         h = [x for x in hist.get(r["s"], []) if x[0] < day]
         if len(h) < 30:
@@ -727,29 +708,23 @@ def market(day, ses, D, names, sec, sp, sh, st, op, cl):
         r.update(sr=levels(h, r["p"]), best=strongest(lv, r["p"]), rsi=round(rsi([x[4] for x in h] + [r["p"]])[-1], 1))
         up = r["sr"]["r"]
         r["room"] = round((up[0][0] / r["p"] - 1) * 100, 1) if up else None
-        for name, f in (("brk", breakout), ("sup", bounce)):
-            x = f(r, ses[r["s"]], h, lv)
-            if x:
-                found[name].append({**r, **x})
-                break
+        x = breakout(r, ses[r["s"]], h, lv)
+        if x:
+            found.append({**r, **x})
     act = [dict(r) for r in sorted(rows, key=lambda r: -r["usd"])[:15]]
-    order = lambda r: (-sum(r["ck"]), -r["rv"])
-    found = {n: sorted(v, key=order)[:50] for n, v in found.items()}
-    sec.tell([r["s"] for v in found.values() for r in v] + [r["s"] for r in act], day)
-    off = 0
-    for n, v in found.items():
-        keep = []
-        for r in v:
-            o = sec.offer(r["s"], day)
-            if o:
-                off += 1
-                continue
-            r["off"] = None if o is None else 0
-            keep.append(r)
-        found[n] = keep[:20]
+    found = sorted(found, key=lambda r: (-sum(r["ck"]), -r["rv"]))[:60]
+    sec.tell([r["s"] for r in found + act], day)
+    top, off = [], 0
+    for r in found:
+        o = sec.offer(r["s"], day)
+        if o:
+            off += 1
+            continue
+        r["off"] = None if o is None else 0
+        top.append(r)
+    top = top[:30]
     for r in act:
         r["offInfo"] = (sec.offer(r["s"], day) if r["p"] <= PRICE[1] else None) or None
-    top = found["brk"] + found["sup"]
     nw = news([r["s"] for r in top], day)
     for r in top:
         n = None if names.get(r["s"], "").endswith("|ADR") else sec.shares(r["s"], sp)
@@ -760,8 +735,8 @@ def market(day, ses, D, names, sec, sp, sh, st, op, cl):
         if b and b[0][1]:
             was.append({"s": x["s"], "chg0": x["chg0"], "o": b[0][1], "h": max(y[2] for y in b), "c": b[-1][4]})
     was.sort(key=lambda x: -(x["h"] / x["o"]))
-    print("live: brk", len(found["brk"]), "sup", len(found["sup"]), "off", off, "of", len(cand))
-    return {**found, "act": act, "off": off, "was": was}
+    print("live:", len(top), "off", off, "of", len(cand))
+    return {"list": top, "act": act, "off": off, "was": was}
 
 
 def results(day, D, st):
