@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "7,37 11-13 * * 1-5"
-    - cron: "7 14 * * 1-5"
+    - cron: "7 14-20 * * 1-5"
     - cron: "47 20,21 * * 1-5"
     - cron: "23 1 * * 2-6"
 permissions:
