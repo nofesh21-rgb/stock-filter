@@ -2,9 +2,9 @@
 """فلتر الارتكاز والبري: يسحب البيانات قبل الافتتاح وبعد الإغلاق ويكتب site/data.json
 
 المصادر: Alpaca (الأسعار والحجم)، SEC (الطرح وعدد الأسهم)، Interactive Brokers (الشورت المتاح).
-الأسرار المطلوبة: ALPACA_KEY و ALPACA_SECRET. اختيارية: SITE_PASS و NTFY_TOPIC.
+الأسرار المطلوبة: ALPACA_KEY و ALPACA_SECRET و SEC_EMAIL (إيميلك، SEC تشترطه). اختيارية: SITE_PASS و NTFY_TOPIC.
 """
-import base64, ftplib, json, os, re, shutil, sys, time
+import base64, ftplib, gzip, json, os, re, shutil, sys, time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -23,8 +23,10 @@ OFFER_FORMS = re.compile(r"^(424B\d?|S-1|S-1MEF|S-3|S-3ASR|S-3MEF|F-1|F-1MEF|F-3
 ET = ZoneInfo("America/New_York")
 DATA = "https://data.alpaca.markets"
 TRADE = ["https://paper-api.alpaca.markets", "https://api.alpaca.markets"]
-OWNER = os.environ.get("GITHUB_REPOSITORY_OWNER", "stock-filter")
-SEC_UA = {"User-Agent": f"stock-filter {OWNER}@users.noreply.github.com", "Accept-Encoding": "gzip, deflate"}
+REPO = os.environ.get("GITHUB_REPOSITORY", "")
+SEC_EMAIL = os.environ.get("SEC_EMAIL", "").strip()
+SEC_UA = {"User-Agent": f"Stock Filter {SEC_EMAIL}", "Accept-Encoding": "gzip, deflate"}
+OFFER_NEWS = re.compile(r"public offering|registered direct|private placement|at-the-market|securities offering|offering of|(prices|pricing|proposed|upsized|closing of|closes)\b.*\boffering|warrant inducement|equity line", re.I)
 NOTES = []
 
 
@@ -44,7 +46,7 @@ def key():
 _last = {}
 
 
-def get(url, params=None, headers=None, gap=0.0, ok404=False):
+def get(url, params=None, headers=None, gap=0.0, ok404=False, raw=False):
     host = url.split("/")[2]
     for i in range(6):
         wait = _last.get(host, 0) + gap - time.time()
@@ -57,7 +59,7 @@ def get(url, params=None, headers=None, gap=0.0, ok404=False):
             time.sleep(2 * (i + 1))
             continue
         if r.status_code == 200:
-            return r.json()
+            return r.content if raw else r.json()
         if r.status_code == 404 and ok404:
             return None
         if r.status_code == 429 or r.status_code >= 500:
@@ -107,7 +109,7 @@ def daily(symbols, start, end):
     return {s: [(datetime.fromisoformat(x[0].replace("Z", "+00:00")).astimezone(ET).date(), *x[1:6]) for x in b] for s, b in raw.items()}
 
 
-BAD = re.compile(r"\b(ETF|ETN|ETNs|Fund|Warrants?|Rights?|Units?|Preferred|Preference|Notes?|Debentures?|Acquisition|2X|3X|UltraPro|ProShares|Direxion|iShares|GraniteShares)\b|%", re.I)
+BAD = re.compile(r"\b(ETF|ETN|ETNs|Fund|Warrants?|Rights?|Units?|Preferred|Preference|Notes?|Debentures?|Acquisition|2X|3X|UltraPro|ProShares|Direxion|iShares|GraniteShares|SPDR|QQQ|Trust, Series)\b|%", re.I)
 
 
 def universe():
@@ -160,18 +162,62 @@ def parse_shorts(lines):
 # ---------- SEC: الطرح وعدد الأسهم ----------
 class Sec:
     def __init__(self, cache):
-        self.cache, self.sub, self.map = cache, {}, None
+        self.cache, self.sub, self.map, self.ok, self.told = cache, {}, None, True, {}
 
     def cik(self, s):
         if self.map is None:
             try:
+                if "@" not in SEC_EMAIL:
+                    raise RuntimeError("SEC_EMAIL ناقص في أسرار المستودع")
                 j = get("https://www.sec.gov/files/company_tickers.json", None, SEC_UA, 0.13)
                 self.map = {x["ticker"]: int(x["cik_str"]) for x in j.values()}
             except RuntimeError as e:
-                NOTES.append("ملفات SEC ما انسحبت، افحص الطرح بنفسك")
                 print("sec:", e)
-                self.map = {}
+                self.map, self.ok = {}, False
         return self.map.get(s)
+
+    def bulk(self, day):
+        """فهرس كل ملفات الطرح وعدد أسهم كل الشركات بطلبات قليلة"""
+        self.idx, self.sh = None, {}
+        if self.cik("AAPL") is None and not self.map:
+            return
+        try:
+            idx, d = {}, day - timedelta(days=OFFER_DAYS)
+            for y, q in sorted({(x.year, (x.month + 2) // 3) for x in (d, d + timedelta(days=45), day)}):
+                txt = get(f"https://www.sec.gov/Archives/edgar/full-index/{y}/QTR{q}/master.gz", None, SEC_UA, 0.2, True, True)
+                for ln in gzip.decompress(txt).decode("latin-1").splitlines() if txt else []:
+                    c = ln.split("|")
+                    if len(c) == 5 and OFFER_FORMS.match(c[2]):
+                        idx.setdefault(int(c[0]), []).append((c[3], c[2], "https://www.sec.gov/Archives/" + c[4]))
+            self.idx = {k: sorted(v, reverse=True) for k, v in idx.items()}
+        except (RuntimeError, OSError) as e:
+            print("sec index:", e)
+            self.ok = False
+        y, q = day.year, (day.month + 2) // 3
+        for _ in range(5):
+            try:
+                j = get(f"https://data.sec.gov/api/xbrl/frames/dei/EntityCommonStockSharesOutstanding/shares/CY{y}Q{q}I.json", None, SEC_UA, 0.2, True)
+                for x in (j or {}).get("data", []):
+                    if x["val"] and x["end"] > self.sh.get(x["cik"], ("",))[0]:
+                        self.sh[x["cik"]] = (x["end"], x["val"])
+            except RuntimeError as e:
+                print("sec frames:", e)
+                break
+            y, q = (y, q - 1) if q > 1 else (y - 1, 4)
+        print("sec index", len(self.idx or {}), "shares", len(self.sh))
+
+    def quick(self, s, day, sp):
+        """(طرح, عدد الأسهم) من الفهرس"""
+        c = self.cik(s)
+        if c is None or self.idx is None:
+            return None, None
+        lo = (day - timedelta(days=OFFER_DAYS)).isoformat()
+        o = next(({"f": f, "d": d, "u": u} for d, f, u in self.idx.get(c, []) if lo <= d <= day.isoformat()), False)
+        end, n = self.sh.get(c, ("", None))
+        for d, ratio in sp or []:
+            if n and d > end:
+                n *= ratio
+        return o, n
 
     def filings(self, s):
         c = self.cik(s)
@@ -190,13 +236,35 @@ class Sec:
     def offer(self, s, day):
         """None = ما انفحص، False = نظيف، dict = عليه طرح"""
         f = self.filings(s)
+        lo, hi = (day - timedelta(days=OFFER_DAYS)).isoformat(), day.isoformat()
+        for d, u in self.told.get(s, []):   # خبر طرح من Alpaca
+            if lo <= d <= hi:
+                return {"f": "حسب خبر", "d": d, "u": u}
         if f is None:
             return None
-        lo, hi = (day - timedelta(days=OFFER_DAYS)).isoformat(), day.isoformat()
         for form, d, u in f:
             if lo <= d <= hi:
                 return {"f": form, "d": d, "u": u}
         return False
+
+    def tell(self, symbols, day):
+        """يدور أخبار الطرح في آخر 90 يوم، احتياط لو SEC رفضت أو تأخرت"""
+        symbols = sorted(set(symbols))
+        for i in range(0, len(symbols), 30):
+            p = {"symbols": ",".join(symbols[i:i + 30]), "limit": 50, "sort": "desc", "start": (day - timedelta(days=OFFER_DAYS)).isoformat()}
+            for _ in range(20):
+                try:
+                    j = get(DATA + "/v1beta1/news", p, key(), 0.32)
+                except RuntimeError as e:
+                    print("news:", e)
+                    return
+                for n in j.get("news") or []:
+                    if len(n.get("symbols") or []) <= 3 and OFFER_NEWS.search(n.get("headline") or ""):
+                        for s in n["symbols"]:
+                            self.told.setdefault(s, []).append((n["created_at"][:10], n.get("url") or ""))
+                if not j.get("next_page_token"):
+                    break
+                p["page_token"] = j["next_page_token"]
 
     def shares(self, s, splits):
         c = self.cik(s)
@@ -300,8 +368,14 @@ def rsi(c, n=14):
 def ertikaz(b, sp):
     """يقرأ الشموع اليومية ويطلع بيانات السهم للمراحل الأربع"""
     n = len(b)
-    if n < 60:
-        return None
+    if n < 60:                                # سهم جديد: اللي يتوفر بس
+        lv, avg = levels(b, b[-1][4]), sum(x[5] for x in b[-21:-1]) / max(1, len(b[-21:-1])) or 1
+        e = {k: "" for k in ("sweep", "held", "low52", "rsi", "ma20", "ma30", "ma50", "rise", "split")}
+        e.update(price=b[-1][4], sup=r4(min(x[3] for x in b[-30:])), usd=round(b[-1][5] * b[-1][4]), rv=round(b[-1][5] / avg, 1), avg=round(avg),
+                 isp="yes" if sp else "no", grp="no", sr=lv, res=lv["r"][0][0] if lv["r"] else "", few=n)
+        if sp:
+            e["split"] = sp[-1][0]
+        return e
     H, L, C, V = ([x[i] for x in b] for i in (2, 3, 4, 5))
     sup = low = None
     for k in range(min(20, n - 31), 0, -1):
@@ -342,7 +416,7 @@ def ertikaz(b, sp):
     return s
 
 
-def stage(s, need_split=True):
+def stage(s, need_split=True, count=False):
     """نفس منطق الصفحة: 0 مستبعد، 1 إلى 4 المرحلة، 5 مكتمل"""
     v = lambda k: None if s.get(k) in ("", None) else float(s[k])
     p, sup, raw = v("price"), v("sup"), v("sweep")
@@ -350,7 +424,7 @@ def stage(s, need_split=True):
     if low is not None and p is not None:
         low = min(low, p)
     dep = int((1 - low / sup) * 100 * 10 + 0.5) / 10 if sup and low is not None else None
-    if s.get("off") == "yes" or s.get("grp") == "yes" or (dep is not None and dep > 15):
+    if not count and (s.get("off") == "yes" or s.get("grp") == "yes" or (dep is not None and dep > 15)):
         return 0
     c = [(1, s.get("off") == "no"), (1, s.get("grp") == "no"),
          (1, v("mcap") is not None and MCAP[0] <= v("mcap") <= MCAP[1]), (1, v("short") is not None and v("short") < SHORT_MAX)]
@@ -362,6 +436,8 @@ def stage(s, need_split=True):
     c += [(2, v("rsi") is not None and v("rsi") < 35), (2, gap is not None and gap <= 15),
           (3, dep is not None and 5 <= dep <= 15), (3, p is not None and bool(sup) and p >= sup), (3, (v("held") or 0) >= 3),
           (4, p is not None and any(p >= m for m in ma))]
+    if count:
+        return sum(ok for _, ok in c)
     return min([k for k, ok in c if not ok], default=5)
 
 
@@ -423,14 +499,17 @@ def dump(path, obj):
         f.write(t)
 
 
+def undo(j):
+    if j and j.get("enc"):
+        d = base64.b64decode
+        j = json.loads(_aes(os.environ.get("SITE_PASS", "").strip(), d(j["salt"])).decrypt(d(j["iv"]), d(j["ct"]), None))
+    return j
+
+
 def load(path):
     try:
         with open(path, encoding="utf-8") as f:
-            j = json.load(f)
-        if j.get("enc"):
-            d = base64.b64decode
-            j = json.loads(_aes(os.environ.get("SITE_PASS", "").strip(), d(j["salt"])).decrypt(d(j["iv"]), d(j["ct"]), None))
-        return j
+            return undo(json.load(f))
     except FileNotFoundError:
         return {}
     except Exception as e:
@@ -457,36 +536,94 @@ def year(symbols, day):
     return daily(symbols, day - timedelta(days=370), day) if symbols else {}
 
 
-def scan_ertikaz(day, D, names, sec, sp, sh, always):
-    base = [s for s, b in D.items() if b[-1][0] >= day - timedelta(days=5) and PRICE[0] / 2 <= b[-1][4] <= PRICE[1]
-            and sum(x[5] * x[4] for x in b[-20:]) / len(b[-20:]) >= 50_000]
-    Y, out = year(set(base) | always, day), []
-    cand = []
-    for s, b in Y.items():
-        e = ertikaz(b, sp.get(s))
-        if e and (s in always or (e["rsi"] < 35 and 1 - e["low52"] / e["sup"] <= 0.155)):
-            cand.append((s, e))
-    cand.sort(key=lambda x: (x[0] not in always, x[1]["isp"] != "yes", x[1]["rsi"]))
+def build(day, names, sec, sp, sh):
+    """بيانات كل سهم في السوق، يقراها قسم «افحص سهم»"""
+    out, S = {}, sorted(names)
+    for i in range(0, len(S), 600):
+        for s, b in year(S[i:i + 600], day).items():
+            if len(b) < 6 or b[-1][0] < day - timedelta(days=10):
+                continue
+            e = ertikaz(b, sp.get(s))
+            o, n = sec.quick(s, day, sp.get(s))
+            if names[s].endswith("|ADR"):
+                n = None
+            e.update(sym=s, n=names[s].split("|")[0], close=b[-1][4], chg=round((b[-1][4] / b[-2][4] - 1) * 100, 1), shares=round(n / 1e6, 3) if n else "",
+                     off="" if o is None else "yes" if o else "no", offInfo=o or None)
+            out[s] = e
+    return out
+
+
+def refresh(recs, sh, pm=None):
+    for s, e in recs.items():
+        e["short"] = "" if sh is None else sh.get(s, 0)
+        e.pop("pm", None)
+        e["price"] = e["close"]
+        b = (pm or {}).get(s)
+        if b:
+            usd = sum(x[5] * x[6] for x in b)
+            e["pm"] = {"p": b[-1][4], "chg": round((b[-1][4] / e["close"] - 1) * 100, 1), "usd": round(usd)}
+            e["price"] = b[-1][4]
+        e["mcap"] = round(e["shares"] * e["price"], 2) if e["shares"] else ""
+
+
+def shelf(recs, day):
+    os.makedirs("site/m", exist_ok=True)
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        dump(f"site/m/{c}.json", {"day": day.isoformat(), "s": {s: e for s, e in recs.items() if s[0] == c}})
+
+
+def unshelf(day):
+    """يرجع بيانات آخر جلسة من الموقع نفسه بدل ما يحسبها من جديد"""
+    out = {}
+    if "/" not in REPO:
+        return None
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        try:
+            j = undo(get(f"https://{REPO.split('/')[0].lower()}.github.io/{REPO.split('/')[1]}/m/{c}.json", None, None, 0, True))
+        except Exception as e:
+            print("shelf:", type(e).__name__)
+            return None
+        if not j or j.get("day") != day.isoformat():
+            return None
+        out.update(j["s"])
+    return out
+
+
+def pick_ertikaz(recs, day, names, sec, sp, always):
+    cand = [dict(e) for s, e in recs.items() if s in always or (e["rsi"] != "" and e["rsi"] < 35 and PRICE[0] / 2 <= e["price"] <= PRICE[1]
+            and e["avg"] * e["price"] >= 50_000 and 1 - e["low52"] / e["sup"] <= 0.155)]
+    cand = [e for e in cand if e["mcap"] == "" or MCAP[0] <= e["mcap"] <= MCAP[1] or e["sym"] in always]
+    cand.sort(key=lambda e: (e["sym"] not in always, -stage(e), -stage(e, count=True), e["rsi"]))
     print("ertikaz candidates:", len(cand))
-    for s, e in cand[:700]:
-        n = None if names.get(s, "").endswith("|ADR") else sec.shares(s, sp)
-        mc = round(n * e["price"] / 1e6, 2) if n else ""
-        if mc != "" and not MCAP[0] <= mc <= MCAP[1] and s not in always:
-            continue
-        o = sec.offer(s, day)
-        e.update(sym=s, n=names.get(s, "").split("|")[0], mcap=mc, shares=round(n / 1e6, 3) if n else "", short="" if sh is None else sh.get(s, 0),
-                 off="" if o is None else "yes" if o else "no", offInfo=o or None)
+    cand = cand[:300]
+    sec.tell([e["sym"] for e in cand], day)
+    left = 120
+    for e in cand:
+        s = e["sym"]
+        if e["mcap"] == "" and left and not names.get(s, "").endswith("|ADR"):
+            left -= 1
+            n = sec.shares(s, sp)
+            if n:
+                e.update(shares=round(n / 1e6, 3), mcap=round(n * e["price"] / 1e6, 2))
+    cand = [e for e in cand if e["mcap"] == "" or MCAP[0] <= e["mcap"] <= MCAP[1] or e["sym"] in always]
+    for k, e in enumerate(cand):
+        o = sec.offer(e["sym"], day) if k < 80 or e["sym"] in sec.told else None
+        if o is not None:
+            e.update(off="yes" if o else "no", offInfo=o or None)
         e["st"] = stage(e)
-        e["pre"] = stage({**e, "off": "no"}) if o else e["st"]
-        out.append(e)
-    good = sorted((e for e in out if e["st"]), key=lambda e: (e["sym"] not in always, -stage(e, False), -e["st"], e["rsi"]))[:60]
-    bad = sorted((e for e in out if not e["st"] and (e["pre"] >= 3 or e["sym"] in always)), key=lambda e: -e["pre"])[:15]
+        e["pre"] = stage({**e, "off": "no"}) if e["off"] == "yes" else e["st"]
+        if e["sym"] in recs:                  # نفس النتيجة تطلع في الفحص
+            recs[e["sym"]].update({k: e[k] for k in ("off", "offInfo", "shares", "mcap")})
+    good = sorted((e for e in cand if e["st"]), key=lambda e: (e["sym"] not in always, -e["st"], -stage(e, count=True), e["rsi"]))[:40]
+    bad = sorted((e for e in cand if not e["st"] and (e["pre"] >= 3 or e["sym"] in always)), key=lambda e: -e["pre"])[:15]
     return good + bad
 
 
 def premarket(day, pm, D, names, sec, sp, sh, st, live, hist):
     rows = session_rows(day, pm, D, names)
     top, off = [], 0
+    sec.tell([r["s"] for r in pick(rows)[:60]] + ([r["s"] for r in sorted(rows, key=lambda r: -r["usd"])[:15]] if live else []), day)
+    seen = min(now() - timedelta(minutes=16), at(day, "09:30")).strftime("%H:%M") if live else "09:15"
     for r in pick(rows)[:60]:
         o = sec.offer(r["s"], day)
         if o:
@@ -509,7 +646,7 @@ def premarket(day, pm, D, names, sec, sp, sh, st, live, hist):
             r["mc"] = round(n * r["p"] / 1e6, 1) if n else None
     old = {x["s"]: x for x in st["picks"].get(day.isoformat(), [])}
     for r in top:
-        x = old.setdefault(r["s"], {"s": r["s"], "p0": r["p"], "chg0": r["chg"], "t0": now().strftime("%H:%M") if live else "09:15"})
+        x = old.setdefault(r["s"], {"s": r["s"], "p0": r["p"], "chg0": r["chg"], "t0": seen})
         x["k"] = sum(r["ck"])
         r["first"] = [x["p0"], x["t0"]]
     st["picks"][day.isoformat()] = list(old.values())
@@ -563,6 +700,12 @@ def main():
         always = {x.strip().upper() for x in open("symbols.txt", encoding="utf-8") if re.fullmatch(r"\s*[A-Za-z.]{1,6}\s*", x)}
     print("universe", len(names), "always", len(always))
     sec, sp, sh = Sec(st["sec"]), splits(day), shorts()
+    base_day = past[-1] if mode == "pre" else day
+    recs = unshelf(base_day) if mode == "pre" else None
+    if not recs:
+        sec.bulk(base_day)
+        recs = build(base_day, names, sec, sp, sh)
+    print("market", len(recs))
     D = daily(names, day - timedelta(days=75), day)
     for s in list(D):                           # رموز وقفت أو بدون تاريخ
         if len(D[s]) < 6:
@@ -574,11 +717,8 @@ def main():
         hist = year([r["s"] for r in pick(session_rows(day, pm, D, names))[:60]], day)
         top, act, off = premarket(day, pm, D, names, sec, sp, sh, st, True, hist)
         out["pre"] = {"day": day.isoformat(), "till": iso(min(o_c(day)[0], now() - timedelta(minutes=16))), "list": top, "act": act, "off": off}
-        if not out.get("auto"):
-            out["auto"] = scan_ertikaz(past[-1], {s: [x for x in b if x[0] < day] for s, b in D.items() if b[0][0] < day}, names, sec, sp, sh, always)
-        for e in out["auto"]:
-            if pm.get(e["sym"]):
-                e["price"] = pm[e["sym"]][-1][4]
+        refresh(recs, sh, pm)
+        out["auto"] = pick_ertikaz(recs, day, names, sec, sp, always)
         ntfy("البري: أسهم مرتفعة بسيولة", [f"{r['s']} {r['p']}$ +{r['chg']}% سيولة {r['usd'] / 1e6:.1f}M تحقق {sum(r['ck'])}/5" for r in top[:6]])
     else:
         done = {h["d"] for h in st["hist"]}
@@ -606,15 +746,17 @@ def main():
         for r in rows:
             r.update(offInfo=sec.offer(r["s"], day) or None, news=nw.get(r["s"]))
         out["ah"] = {"day": day.isoformat(), "till": iso(min(close + timedelta(hours=4), now() - timedelta(minutes=16))), "list": [r for r in rows if not r["offInfo"]][:15]}
-        out["auto"] = scan_ertikaz(day, D, names, sec, sp, sh, always)
+        refresh(recs, sh)
+        out["auto"] = pick_ertikaz(recs, day, names, sec, sp, always)
         ntfy("بعد الإغلاق", [f"{x['s']} من الافتتاح: أعلى +{(x['h'] / x['o'] - 1) * 100:.0f}%، إغلاق {(x['c'] / x['o'] - 1) * 100:+.0f}%" for x in out["res"]["list"][:5]]
              + [f"ارتكاز مكتمل الشروط: {e['sym']} {e['price']}$" for e in out["auto"] if e["st"] == 5][:5])
 
     st["picks"] = {k: v for k, v in st["picks"].items() if k >= (day - timedelta(days=20)).isoformat()}
-    out.update(v=1, at=iso(now()), mode=mode, stat=stats(st["hist"]), notes=sorted(set(NOTES)))
+    out.update(v=1, at=iso(now()), mode=mode, sec=sec.ok, stat=stats(st["hist"]), notes=sorted(set(NOTES)))
     dump("state.json", st)
     os.makedirs("site", exist_ok=True)
     dump("site/data.json", out)
+    shelf(recs, base_day)
     shutil.copy("index.html", "site/index.html")
     print("done: pre", len(out.get("pre", {}).get("list", [])), "auto", len(out.get("auto", [])), "hist", len(st["hist"]))
 
