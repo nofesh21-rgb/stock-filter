@@ -1,16 +1,21 @@
 """يفرز أسهم S&P 500 بدرجة من 100 ويكتب النتائج في score/out. يشغّله .github/workflows/score.yml
 
 python score/update.py [results.json السابق]
+
+قبل الافتتاح: الدرجة من آخر إغلاق، ومعها سعر ما قبل الافتتاح.
+وقت السوق:   الدرجة بالسعر الحالي، وحجم اليوم مقدّر لنهاية الجلسة عشان شرط السيولة يكون عادل.
+بعد الإغلاق: الدرجة النهائية.
 """
 import csv
 import io
 import json
 import math
+import os
 import re
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, time as clock, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -26,6 +31,7 @@ NEW_YORK = ZoneInfo("America/New_York")
 SYMBOL = re.compile(r"^[A-Z][A-Z0-9-]{0,9}$")
 COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
 CHART_BARS = 252
+LEAD = 40      # الجدولة أبكر من الموعد بـ 40 دقيقة لأن GitHub يتأخر، والسكربت ينتظر الباقي
 ENOUGH = 0.7   # إذا وصل أقل من 70% من الأسهم نخلي النتائج السابقة
 
 
@@ -50,12 +56,86 @@ def universe() -> dict[str, tuple[str, str]]:
     return parse_list((HERE / "symbols.csv").read_text(encoding="utf-8"))
 
 
+def wait_for_slot(schedule: str) -> None:
+    """إذا وصل التشغيل المجدول بدري ننتظر الموعد. التشغيل اليدوي ما ينتظر."""
+    found = re.match(r"(\d+) (\d+) ", schedule or "")
+    now = datetime.now(NEW_YORK)
+    until = now
+    if found:
+        start = now.replace(hour=int(found[2]), minute=int(found[1]), second=0, microsecond=0)
+        until = start + timedelta(minutes=LEAD)
+    if now.weekday() < 5 and clock(9, 30) <= max(now, until).time() < clock(9, 50):
+        until = now.replace(hour=9, minute=50, second=0, microsecond=0)   # أول الجلسة الحجم مضلل
+    seconds = (until - now).total_seconds()
+    if 0 < seconds <= LEAD * 60 + 60:
+        print(f"ننتظر {seconds / 60:.0f} دقيقة", flush=True)
+        time.sleep(seconds)
+
+
+def intraday(symbols: list[str], first: date, last: date, step: str, extended: bool = False) -> dict[str, pd.DataFrame]:
+    """شموع داخل اليوم بتوقيت نيويورك."""
+    import yfinance as yf
+
+    found = {}
+    for i in range(0, len(symbols), 100):
+        part = symbols[i:i + 100]
+        raw = yf.download(part, start=first.isoformat(), end=(last + timedelta(days=1)).isoformat(), interval=step,
+                          group_by="ticker", auto_adjust=False, prepost=extended, progress=False, threads=8,
+                          multi_level_index=True)
+        if raw is None or raw.empty:
+            continue
+        raw.index = (raw.index.tz_localize("UTC") if raw.index.tz is None else raw.index).tz_convert(NEW_YORK)
+        have = set(raw.columns.get_level_values(0))
+        found |= {s: raw[s][["Close", "Volume"]].dropna() for s in part if s in have}
+    return {s: f for s, f in found.items() if len(f)}
+
+
+def phase(now: datetime) -> str:
+    """pre / live / post. العطل والإغلاق المبكر تنعرف من تداول SPY نفسه."""
+    if now.weekday() >= 5 or not clock(4) <= now.time() < clock(16, 15):
+        return "post"
+    if now.time() < clock(9, 30):
+        return "pre"
+    spy = intraday(["SPY"], now.date(), now.date(), "5m").get("SPY")
+    if spy is None or now - spy.index[-1] > timedelta(minutes=40):
+        return "post"
+    return "live"
+
+
+CURVE = [(570, 0.0), (600, .15), (630, .22), (660, .28), (720, .38), (780, .46), (840, .55), (900, .66), (930, .75), (960, 1.0)]
+
+
+def share_by_curve(minute: float) -> float:
+    for (m0, s0), (m1, s1) in zip(CURVE, CURVE[1:]):
+        if minute <= m1:
+            return s0 + (s1 - s0) * max(minute - m0, 0) / (m1 - m0)
+    return 1.0
+
+
+def share_of_day(now: datetime, bars: dict[str, pd.DataFrame], frames: dict[str, pd.DataFrame]) -> float:
+    """كم نسبة حجم اليوم اللي يكون اكتمل عادةً لهذا الوقت، من جلسات الأسابيع الأخيرة."""
+    minute = now.hour * 60 + now.minute
+    ratios = []
+    for symbol, b in bars.items():
+        if symbol not in frames:
+            continue
+        begin = b.index.hour * 60 + b.index.minute
+        part = ((minute - begin) / 15).to_numpy().clip(0, 1)      # الشمعة الجارية تنحسب بقدر اللي مضى منها
+        done = (b["Volume"] * part).groupby(b.index.date).sum()
+        total = frames[symbol]["Volume"]
+        total = pd.Series(total.to_numpy(), index=total.index.date)
+        ratio = (done / total.reindex(done.index)).drop(now.date(), errors="ignore")
+        ratios += [x for x in ratio if 0 < x <= 1]
+    share = pd.Series(ratios, dtype=float).median() if len(ratios) >= 50 else share_by_curve(minute)
+    return float(min(max(share, 0.03), 1.0))
+
+
 def clean(df: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
-    """يشيل الأيام الناقصة وشمعة اليوم إذا السوق ما قفل."""
+    """يشيل الأيام الناقصة، وشمعة اليوم إذا السوق ما فتح للحين."""
     df = df[COLUMNS].dropna()
     df = df[(df[COLUMNS[:4]] > 0).all(axis=1)].sort_index()
     now = now or datetime.now(NEW_YORK)
-    if len(df) and df.index[-1].date() == now.date() and (now.hour, now.minute) < (16, 15):
+    if len(df) and df.index[-1].date() == now.date() and now.time() < clock(9, 30):
         df = df.iloc[:-1]
     return df
 
@@ -92,13 +172,23 @@ def num(value, digits=2):
     return round(value, digits) if math.isfinite(value) else None
 
 
-def analyze(prices: pd.DataFrame) -> tuple[dict, dict]:
+def project(prices: pd.DataFrame, today: date, share: float) -> pd.DataFrame:
+    """يكمّل حجم اليوم الجاري لتقدير حجم الجلسة كاملة."""
+    if prices.index[-1].date() != today:
+        return prices
+    prices = prices.copy()
+    prices["Volume"] = prices["Volume"].astype(float)
+    prices.iloc[-1, prices.columns.get_loc("Volume")] /= share
+    return prices
+
+
+def analyze(prices: pd.DataFrame, unfinished: bool = False) -> tuple[dict, dict]:
     if len(prices) <= MIN_BARS:
         raise ValueError(f"بياناته {len(prices)} يوم فقط")
     d = add_indicators(prices)
     last, before = d.iloc[-1], d.iloc[-2]
     price, atr, score = last["Close"], last["atr"], int(last["score"])
-    test = backtest.run(d)
+    test = backtest.run(d.iloc[:-1] if unfinished else d)   # الاختبار على أيام مكتملة فقط
     for part in ("score", "ema", "hold"):
         test[part] = {k: num(v, 3) if isinstance(v, float) else v for k, v in test[part].items()}
     summary = {
@@ -149,10 +239,32 @@ def excel(stocks: list[dict]) -> None:
             cell.number_format = "0.0%"
 
 
+def premarket(symbols: list[str], today: date) -> dict[str, float]:
+    bars = intraday(symbols, today, today, "5m", extended=True)
+    early = {s: b[b.index.time < clock(9, 30)] for s, b in bars.items()}
+    return {s: float(b["Close"].iloc[-1]) for s, b in early.items() if len(b)}
+
+
+SAMPLE = ["AAPL", "MSFT", "NVDA", "AMZN", "JPM", "XOM", "UNH", "HD", "PG", "KO", "CAT", "DIS", "BA", "WMT", "CVX",
+          "MRK", "NEE", "LIN", "UNP", "PLD", "SPGI", "LOW", "MMM", "DUK", "GIS", "EMR"]
+
+
 def main() -> None:
+    wait_for_slot(os.getenv("SCHEDULE", ""))
+    now = datetime.now(NEW_YORK)
+    mode, today = phase(now), now.date()
     old = previous(sys.argv[1] if len(sys.argv) > 1 else None)
     names = universe()
     frames = download(list(names))
+    share, early = None, {}
+    if mode == "live":
+        now = datetime.now(NEW_YORK)
+        share = share_of_day(now, intraday(SAMPLE, today - timedelta(days=30), today, "15m"), frames)
+    elif mode == "pre":
+        early = premarket(list(names), today)
+        if len(early) < 20:      # عطلة رسمية
+            mode, early = "post", {}
+    print("الوضع:", mode, "نسبة حجم اليوم:", share and round(share, 3), "أسعار ما قبل الافتتاح:", len(early))
     newest = max((f.index[-1] for f in frames.values()), default=None)
     (OUT / "data").mkdir(parents=True, exist_ok=True)
     stocks, errors = [], []
@@ -160,12 +272,16 @@ def main() -> None:
         try:
             if symbol not in frames:
                 raise ValueError("ما وصلت بياناته")
-            if (newest - frames[symbol].index[-1]).days > 7:
+            prices = frames[symbol]
+            if (newest - prices.index[-1]).days > 7:
                 raise ValueError("بياناته متوقفة")
-            summary, chart = analyze(frames[symbol])
+            unfinished = mode == "live" and prices.index[-1].date() == today
+            summary, chart = analyze(project(prices, today, share) if unfinished else prices, unfinished)
         except ValueError as problem:
             errors.append({"symbol": symbol, "error": str(problem)})
             continue
+        if symbol in early:
+            summary["pre"] = {"price": num(early[symbol]), "change": num(early[symbol] / summary["price"] - 1, 4)}
         stocks.append({"symbol": symbol, "name": name, "sector": sector, **summary,
                        "was": was(symbol, summary["date"], old)})
         write(OUT / "data" / f"{symbol}.json", chart)
@@ -174,7 +290,7 @@ def main() -> None:
     stocks.sort(key=lambda s: (-s["score"], -(s["rvol"] or 0)))
     excel(stocks)
     write(OUT / "results.json", {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                 "stocks": stocks, "errors": errors})
+                                 "mode": mode, "stocks": stocks, "errors": errors})
     count = {k: sum(s["decision"] == k for s in stocks) for k in ("buy", "watch", "avoid")}
     print("تم:", len(stocks), count, "ناقص:", [e["symbol"] for e in errors])
 

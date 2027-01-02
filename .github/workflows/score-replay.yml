@@ -1,0 +1,13 @@
+name: score-replay
+on: {push: {branches: [score-replay]}}
+permissions: {contents: read}
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - run: pip install -q "yfinance>=1.0" "pandas>=2.2" openpyxl tzdata
+      - run: python score/replay.py

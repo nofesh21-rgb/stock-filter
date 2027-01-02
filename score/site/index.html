@@ -30,7 +30,7 @@ header{background:var(--field);color:#fff;padding-block:20px 0}
 .bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 20px;font-size:14px}
 .bar b{font-weight:600}.bar a{color:#fff}
 h1{font-size:clamp(30px,5.4vw,50px);padding-block:22px 8px;max-width:26ch;text-wrap:balance}
-#asof{font-size:15px;padding-bottom:20px}
+#asof{font-size:15px;padding-bottom:12px}#status{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:15px;padding-bottom:20px}#status b{background:#ffb400;color:#0c0e12;border-radius:20px;padding:2px 14px;font-weight:600}
 #notice{background:#0c0e12;color:#fff;font-size:14px;padding-block:10px}
 #tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
 #tabs button{background:#ffffff24;color:#fff;padding:8px 4px 10px;line-height:1.25;font-size:14px;border-radius:8px 8px 0 0}
@@ -43,6 +43,7 @@ h1{font-size:clamp(30px,5.4vw,50px);padding-block:22px 8px;max-width:26ch;text-w
     <div class="bar"><b>فرز أسهم S&amp;P 500</b><span id="session"></span><a href="../">فلتر الارتكاز</a></div>
     <h1 id="headline">نجهّز النتائج</h1>
     <p id="asof">&nbsp;</p>
+    <p id="status" hidden><b id="phase"></b><span id="updated"></span></p>
     <div id="tabs" role="group" aria-label="تصفية حسب القرار"></div>
   </div>
 </header>
@@ -68,7 +69,7 @@ input,select{width:100%;background:var(--bg);border:1.5px solid var(--rule);bord
   #list [aria-current=true]{background:light-dark(#eef3ff,#172033)}
   #back{display:none}
 }
-@media(max-width:899px){body.open #side,body.open header h1,body.open #tabs,body.open #method{display:none}body:not(.open) #detail{display:none}body.open #asof{padding-block:4px 14px}}
+@media(max-width:899px){body.open #side,body.open header h1,body.open #tabs,body.open #method{display:none}body:not(.open) #detail{display:none}body.open #asof{display:none}body.open #status{padding-block:8px 14px}}
 </style>
 <main class="wrap">
   <section id="side" aria-label="قائمة الأسهم">
@@ -158,7 +159,8 @@ footer{background:#0c0e12;color:#fff;padding-block:28px;font-size:14px}footer p{
     <div class="facts">
       <div><h3>القرار</h3><p>75 وأعلى إشارة شراء، من 50 إلى 74 ترقّب، وأقل من 50 تجنّب. الوقف تحت السعر بضعفي ATR، والهدف فوقه بثلاثة أضعاف.</p></div>
       <div><h3>مقارنة بالاحتفاظ</h3><p id="versus"></p></div>
-      <div><h3>وش ما تشوفه الدرجة</h3><p>الأرباح والأخبار والتقييم والديون كلها خارج الحساب. والنتائج مبنية على إغلاق اليوم، مو السعر اللحظي.</p></div>
+      <div><h3>وش ما تشوفه الدرجة</h3><p>الأرباح والأخبار والتقييم والديون كلها خارج الحساب.</p></div>
+      <div><h3>مواعيد التحديث</h3><p id="times"></p></div>
     </div>
   </div>
 </section>
@@ -181,7 +183,7 @@ const RULES = [
   {key: 'ema50_above_sma200', cat: 'trend', pts: 15, short: ['SMA', '200'], name: 'EMA 50 فوق SMA 200', why: s => `${b(s.ema50)} مقابل ${b(s.sma200)}`},
   {key: 'rsi_ok', cat: 'momentum', pts: 15, short: ['RSI', '14'], name: 'RSI بين 45 و68', why: s => `الحالي ${b(s.rsi, 1)}`},
   {key: 'macd_ok', cat: 'momentum', pts: 15, short: ['MACD', '12/26'], name: 'MACD فوق خط الإشارة', why: s => `${b(s.macd)} مقابل ${b(s.macd_signal)}`},
-  {key: 'rvol_ok', cat: 'liquidity', pts: 20, short: ['RVOL', '20'], name: 'الحجم 1.2 مرة أو أكثر', why: s => `الحالي ${b(s.rvol)} من المتوسط`},
+  {key: 'rvol_ok', cat: 'liquidity', pts: 20, short: ['RVOL', '20'], name: 'الحجم 1.2 مرة أو أكثر', why: s => `الحالي ${b(s.rvol)} من المتوسط` + (data.mode === 'live' ? '، مقدّر لنهاية الجلسة' : '')},
   {key: 'bollinger_ok', cat: 'risk', pts: 20, short: ['BB', '20'], name: 'النصف العلوي من بولنجر', why: s => `السعر ${b(s.price)} والنطاق ${b(s.bb_mid)} إلى ${b(s.bb_upper)}`},
 ];
 
@@ -197,13 +199,18 @@ function session() {
   $('session').textContent = open ? 'السوق الأمريكي الآن: وقت الجلسة' : 'السوق الأمريكي الآن: خارج وقت الجلسة';
 }
 
+const clock = d => new Date(d).toLocaleTimeString('ar-u-nu-latn', {hour: 'numeric', minute: '2-digit'});
+const quote = s => s.pre ?? s;
 const isNew = s => s.decision === 'buy' && s.was && s.was !== 'buy';
 function header() {
   const count = k => data.stocks.filter(s => s.decision === k).length, n = data.stocks.length, buy = count('buy'), fresh = data.stocks.filter(isNew).length;
   filter ??= buy ? 'buy' : 'all';
   $('headline').textContent = buy ? `${stocksWord(buy)} عليها إشارة شراء من أصل ${n}`.replace('واحد عليها', 'واحد عليه') : 'ما فيه إشارات شراء اليوم';
   const dates = data.stocks.map(s => s.date).sort();
-  $('asof').textContent = `حسب إغلاق ${day(dates.at(-1))}` + (fresh ? `، منها ${fresh} دخلت اليوم` : '') + '. يتحدث لحاله بعد كل جلسة.';
+const close = day(dates.at(-1)), at = clock(data.generated_at), isToday = new Date(data.generated_at).toDateString() === new Date().toDateString();
+  $('phase').textContent = {pre: 'قبل الافتتاح', live: 'السوق مفتوح'}[data.mode] ?? 'بعد الإغلاق';
+  $('updated').textContent = 'آخر تحديث ' + (isToday ? 'اليوم ' : new Date(data.generated_at).toLocaleDateString('ar-u-nu-latn-ca-gregory', {weekday: 'long'}) + ' ') + at;
+  $('asof').textContent = ({pre: `الدرجة من إغلاق ${close}، والسعر المعروض من تداول ما قبل الافتتاح`, live: 'الأسعار والدرجات من الجلسة الحالية، وتثبت بعد الإغلاق'}[data.mode] ?? `حسب إغلاق ${close}`) + (fresh ? `. منها ${fresh} دخلت الشراء جديد.` : '.');
   $('tabs').innerHTML = [['all', 'الكل', n], ['buy', 'شراء', buy], ['watch', 'ترقّب', count('watch')], ['avoid', 'تجنّب', count('avoid')]]
     .map(([k, t, c]) => `<button type="button" data-k="${k}" aria-pressed="${filter === k}"><b>${c}</b>${t}</button>`).join('');
   const age = (Date.now() - new Date(data.generated_at)) / 864e5;
@@ -213,15 +220,23 @@ function header() {
   $('errors').textContent = data.errors.length ? 'خارج الفرز اليوم لنقص بياناتها: ' + data.errors.map(e => e.symbol).join('، ') : '';
   const beat = data.stocks.filter(s => s.backtest.score.return > s.backtest.hold.return).length;
   $('versus').textContent = `في آخر سنتين، استراتيجية الدرجة حققت عائد أعلى من مجرد الاحتفاظ في ${beat} من أصل ${n}. التفاصيل في صفحة كل سهم.`;
-  $('excel').hidden = false; $('excel').href = BASE + 'results.xlsx';
+  $('status').hidden = false; $('excel').hidden = false; $('excel').href = BASE + 'results.xlsx';
   const chosen = $('sector').value, sectors = [...new Set(data.stocks.map(s => s.sector))].filter(Boolean).sort((a, b) => (SECTORS[a] ?? a).localeCompare(SECTORS[b] ?? b, 'ar'));
   $('sector').innerHTML = '<option value="">كل القطاعات</option>' + sectors.map(s => `<option value="${esc(s)}">${esc(SECTORS[s] ?? s)}</option>`).join(''); $('sector').value = chosen;
 }
 
+// مواعيد نيويورك محوّلة لتوقيت جهازك، صيفي وشتوي
+function slot(h, m) {
+  const ny = d => Object.fromEntries(new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric'}).formatToParts(d).map(x => [x.type, +x.value]));
+  const n = ny(new Date()), guess = Date.UTC(n.year, n.month - 1, n.day, h + 5, m), off = h - ny(new Date(guess)).hour;
+  return clock(guess + off * 36e5);
+}
+$('times').textContent = `من الإثنين إلى الجمعة بتوقيتك: قبل الافتتاح ${slot(7, 44)} و${slot(9, 11)}، ووقت السوق ${[[10, 1], [11, 16], [12, 31], [13, 46]].map(x => slot(...x)).join('، ')} و${slot(15, 14)}، وبعد الإغلاق ${slot(16, 29)} و${slot(18, 32)}. ممكن يتأخر الموعد شوي.`;
+
 function visible() {
   const q = $('search').value.trim().toLowerCase(), key = $('sort').value, sector = $('sector').value;
   return data.stocks.filter(s => (q || filter === 'all' || s.decision === filter) && (!sector || s.sector === sector) && (s.symbol + ' ' + s.name).toLowerCase().includes(q))
-    .sort((x, y) => y[key] - x[key] || y.rvol - x.rvol || x.symbol.localeCompare(y.symbol));
+    .sort((x, y) => (key === 'change' ? quote(y).change - quote(x).change : y[key] - x[key]) || y.rvol - x.rvol || x.symbol.localeCompare(y.symbol));
 }
 
 function list() {
@@ -230,7 +245,7 @@ function list() {
   $('moreRows').hidden = rows.length <= shown;
   $('list').innerHTML = rows.slice(0, shown).map(s => `<li><button type="button" data-s="${esc(s.symbol)}" aria-current="${s.symbol === current}">
     <span class="n">${s.score}</span><span class="id"><b><bdi>${esc(s.symbol)}</bdi></b>${isNew(s) ? '<span class="new">جديد</span>' : ''}<span class="soft" dir="ltr">${esc(s.name)}</span></span>
-    <span class="p">${b(s.price)} ${pct(s.change)}</span>
+    <span class="p">${b(quote(s).price)} ${pct(quote(s).change)}</span>
     <span class="seg" aria-hidden="true">${RULES.map(r => `<i style="flex:${r.pts};${s.checks[r.key] ? `background:var(--${r.cat})` : ''}"></i>`).join('')}</span>
     <span class="tag ${s.decision}">${LABEL[s.decision]}</span></button></li>`).join('');
 }
@@ -296,11 +311,11 @@ function detail() {
   $('detail').style.visibility = s ? '' : 'hidden';
   if (!s) return;
   $('dSymbol').innerHTML = `<bdi>${esc(s.symbol)}</bdi>`; $('dName').innerHTML = `<bdi>${esc(s.name)}</bdi>` + (s.sector ? '، ' + esc(SECTORS[s.sector] ?? s.sector) : '');
-  $('dPrice').innerHTML = `${b(s.price)}&ensp;${pct(s.change, 2)}`;
+  $('dPrice').innerHTML = `${b(s.price)}&ensp;${pct(s.change, 2)}` + (s.pre ? `<small class="soft" style="display:block;font-weight:400">قبل الافتتاح ${b(s.pre.price)} ${pct(s.pre.change, 2)}</small>` : '');
   $('dScore').innerHTML = `${s.score}<small> من 100</small>`;
   $('dTag').className = 'tag ' + s.decision; $('dTag').textContent = LABEL[s.decision];
   $('checks').innerHTML = RULES.map(r => `<li class="${s.checks[r.key] ? 'yes' : 'no'}" style="--c:var(--${r.cat})"><i></i><span>${r.name}<small>${r.why(s)}</small></span><b>${s.checks[r.key] ? r.pts : 0}<small style="display:inline"> / ${r.pts}</small></b></li>`).join('');
-  $('levelNote').textContent = s.decision === 'buy' ? 'محسوبة من آخر إغلاق. المخاطرة 2 مقابل عائد 3.' : 'للاطلاع فقط، لأن السهم ما عليه إشارة شراء حالياً.';
+  $('levelNote').textContent = s.decision === 'buy' ? `محسوبة من ${data.mode === 'live' ? 'السعر الحالي' : 'آخر إغلاق'}. المخاطرة 2 مقابل عائد 3.` : 'للاطلاع فقط، لأن السهم ما عليه إشارة شراء حالياً.';
   $('marks').innerHTML = [['الوقف', s.stop], ['السعر', s.price], ['الهدف', s.target]].map(([t, v], i) => `<div>${t}<b>${b(v)}</b>${i === 1 ? '' : pct(v / s.price - 1)}</div>`).join('');
   const t = s.backtest;
   $('testNote').textContent = `من ${day(t.from)} إلى ${day(t.to)}.` + (t.score.open ? ' فيه صفقة ما زالت مفتوحة ومحسوبة بآخر سعر.' : '');

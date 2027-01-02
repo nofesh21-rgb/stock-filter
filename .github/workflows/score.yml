@@ -1,11 +1,19 @@
-# يفرز أسهم S&P 500 بعد إغلاق السوق ويحفظ النتائج في فرع score-data.
+# يفرز أسهم S&P 500 قبل الافتتاح ووقت السوق وبعد الإغلاق، ويحفظ النتائج في فرع score-data.
 # ما يعدّل الفرع الرئيسي ولا ملفات فلتر الارتكاز.
 name: score
 on:
   workflow_dispatch:
   schedule:
-    - cron: "11 22 * * 1-5"
-    - cron: "41 0 * * 2-6"     # تشغيل احتياطي
+    # بتوقيت نيويورك، فالصيفي والشتوي محسوبين. الموعد الفعلي بعد 40 دقيقة من المكتوب (شوف LEAD في update.py)
+    - {cron: "4 7 * * 1-5", timezone: "America/New_York"}      # 7:44 قبل الافتتاح
+    - {cron: "31 8 * * 1-5", timezone: "America/New_York"}     # 9:11 قبل الافتتاح
+    - {cron: "21 9 * * 1-5", timezone: "America/New_York"}     # 10:01 وقت السوق
+    - {cron: "36 10 * * 1-5", timezone: "America/New_York"}    # 11:16
+    - {cron: "51 11 * * 1-5", timezone: "America/New_York"}    # 12:31
+    - {cron: "6 13 * * 1-5", timezone: "America/New_York"}     # 13:46
+    - {cron: "34 14 * * 1-5", timezone: "America/New_York"}    # 15:14
+    - {cron: "49 15 * * 1-5", timezone: "America/New_York"}    # 16:29 بعد الإغلاق
+    - {cron: "52 17 * * 1-5", timezone: "America/New_York"}    # 18:32 تثبيت النتيجة النهائية
   push:
     branches: [main]
     paths: ["score/**", ".github/workflows/score.yml"]
@@ -17,14 +25,16 @@ concurrency:
 jobs:
   score:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: pip install -q "yfinance>=1.0" "pandas>=2.2" openpyxl tzdata
-      - run: |
+      - env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
           git fetch -q --depth 1 origin score-data && git show FETCH_HEAD:results.json > /tmp/old.json || echo "أول تشغيل"
           python score/update.py /tmp/old.json
       - name: حفظ النتائج
