@@ -5,7 +5,7 @@ from strategy import add_indicators, decide
 names=list(u.universe()); frames=u.download(names)
 NY=u.NEW_YORK; allday=sorted({d.date() for d in frames['AAPL'].index}); days=[d for d in allday if date(2026,12,1)<=d<=date(2026,12,18)][::2]
 print('days',days)
-bars=u.intraday(names, allday[-1]-timedelta(days=58), allday[-1], '15m'); print('bars',len(bars), bars['AAPL'].index[0])
+bars=u.intraday(names, allday[-1]-timedelta(days=52), allday[-1], '15m'); print('bars',len(bars), bars['AAPL'].index[0])
 rows=[]
 for day in days:
     past={s:b[(b.index.date<=day)&(b.index.date>day-timedelta(days=30))] for s,b in bars.items()}
