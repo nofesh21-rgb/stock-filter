@@ -112,22 +112,33 @@ def share_by_curve(minute: float) -> float:
     return 1.0
 
 
-def share_of_day(now: datetime, bars: dict[str, pd.DataFrame], frames: dict[str, pd.DataFrame]) -> float:
-    """كم نسبة حجم اليوم اللي يكون اكتمل عادةً لهذا الوقت، من جلسات الأسابيع الأخيرة."""
-    minute = now.hour * 60 + now.minute
-    ratios = []
+def volume_so_far(now: datetime, bars: pd.DataFrame) -> pd.Series:
+    """حجم كل يوم لين هذا الوقت. الشمعة الجارية في الأيام السابقة تنحسب بقدر اللي مضى منها."""
+    begin = bars.index.hour * 60 + bars.index.minute
+    part = ((now.hour * 60 + now.minute - begin) / 15).to_numpy().clip(0, 1)
+    part[(bars.index.date == now.date()) & (part > 0)] = 1
+    return (bars["Volume"] * part).groupby(bars.index.date).sum()
+
+
+def full_day_volume(now: datetime, bars: dict[str, pd.DataFrame], frames: dict[str, pd.DataFrame]) -> dict[str, float]:
+    """يقدّر حجم جلسة اليوم كاملة لكل سهم: حجمه الحالي ÷ النسبة اللي يكمّلها عادةً لهذا الوقت."""
+    today, history = now.date(), {}
     for symbol, b in bars.items():
-        if symbol not in frames:
-            continue
-        begin = b.index.hour * 60 + b.index.minute
-        part = ((minute - begin) / 15).to_numpy().clip(0, 1)      # الشمعة الجارية تنحسب بقدر اللي مضى منها
-        done = (b["Volume"] * part).groupby(b.index.date).sum()
-        total = frames[symbol]["Volume"]
-        total = pd.Series(total.to_numpy(), index=total.index.date)
-        ratio = (done / total.reindex(done.index)).drop(now.date(), errors="ignore")
-        ratios += [x for x in ratio if 0 < x <= 1]
-    share = pd.Series(ratios, dtype=float).median() if len(ratios) >= 50 else share_by_curve(minute)
-    return float(min(max(share, 0.03), 1.0))
+        if symbol in frames:
+            last_bar = b.groupby(b.index.date).apply(lambda x: x.index[-1].time())
+            normal = [d for d, t in last_bar.items() if t >= clock(15, 30) and d != today]   # بدون أيام الإغلاق المبكر
+            total = frames[symbol]["Volume"]
+            total = pd.Series(total.to_numpy(dtype=float), index=total.index.date).reindex(normal)
+            ratio = volume_so_far(now, b).reindex(normal) / total
+            history[symbol] = ratio[(ratio > 0) & (ratio <= 1)]
+    everything = pd.concat(history.values()) if history else pd.Series(dtype=float)
+    usual = float(everything.median()) if len(everything) >= 50 else share_by_curve(now.hour * 60 + now.minute)
+    result = {}
+    for symbol, ratio in history.items():
+        so_far = volume_so_far(now, bars[symbol]).get(today, 0)
+        if so_far > 0:
+            result[symbol] = so_far / max(float(ratio.median()) if len(ratio) >= 8 else usual, 0.02)
+    return result
 
 
 def clean(df: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
@@ -172,13 +183,9 @@ def num(value, digits=2):
     return round(value, digits) if math.isfinite(value) else None
 
 
-def project(prices: pd.DataFrame, today: date, share: float) -> pd.DataFrame:
-    """يكمّل حجم اليوم الجاري لتقدير حجم الجلسة كاملة."""
-    if prices.index[-1].date() != today:
-        return prices
-    prices = prices.copy()
-    prices["Volume"] = prices["Volume"].astype(float)
-    prices.iloc[-1, prices.columns.get_loc("Volume")] /= share
+def with_volume(prices: pd.DataFrame, volume: float) -> pd.DataFrame:
+    prices = prices.astype({"Volume": float})
+    prices.iloc[-1, prices.columns.get_loc("Volume")] = volume
     return prices
 
 
@@ -245,10 +252,6 @@ def premarket(symbols: list[str], today: date) -> dict[str, float]:
     return {s: float(b["Close"].iloc[-1]) for s, b in early.items() if len(b)}
 
 
-SAMPLE = ["AAPL", "MSFT", "NVDA", "AMZN", "JPM", "XOM", "UNH", "HD", "PG", "KO", "CAT", "DIS", "BA", "WMT", "CVX",
-          "MRK", "NEE", "LIN", "UNP", "PLD", "SPGI", "LOW", "MMM", "DUK", "GIS", "EMR"]
-
-
 def main() -> None:
     wait_for_slot(os.getenv("SCHEDULE", ""))
     now = datetime.now(NEW_YORK)
@@ -256,15 +259,16 @@ def main() -> None:
     old = previous(sys.argv[1] if len(sys.argv) > 1 else None)
     names = universe()
     frames = download(list(names))
-    share, early = None, {}
+    volumes, early = {}, {}
     if mode == "live":
+        bars = intraday(list(names), today - timedelta(days=30), today, "15m")
         now = datetime.now(NEW_YORK)
-        share = share_of_day(now, intraday(SAMPLE, today - timedelta(days=30), today, "15m"), frames)
+        volumes = full_day_volume(now, bars, frames)
     elif mode == "pre":
         early = premarket(list(names), today)
         if len(early) < 20:      # عطلة رسمية
             mode, early = "post", {}
-    print("الوضع:", mode, "نسبة حجم اليوم:", share and round(share, 3), "أسعار ما قبل الافتتاح:", len(early))
+    print("الوضع:", mode, "أحجام مقدّرة:", len(volumes), "أسعار ما قبل الافتتاح:", len(early))
     newest = max((f.index[-1] for f in frames.values()), default=None)
     (OUT / "data").mkdir(parents=True, exist_ok=True)
     stocks, errors = [], []
@@ -276,7 +280,10 @@ def main() -> None:
             if (newest - prices.index[-1]).days > 7:
                 raise ValueError("بياناته متوقفة")
             unfinished = mode == "live" and prices.index[-1].date() == today
-            summary, chart = analyze(project(prices, today, share) if unfinished else prices, unfinished)
+            if unfinished:
+                guess = volumes.get(symbol) or prices["Volume"].iloc[-1] / share_by_curve(now.hour * 60 + now.minute)
+                prices = with_volume(prices, guess)
+            summary, chart = analyze(prices, unfinished)
         except ValueError as problem:
             errors.append({"symbol": symbol, "error": str(problem)})
             continue
