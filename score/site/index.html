@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>فرز أسهم S&amp;P 500</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="درجة فنية من 100 لكل سهم أمريكي، مع وقف الخسارة والهدف واختبار تاريخي.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#0c0e12,#f1f3f6);--soft:light-dark(#5a616c,#a3abb8);--rule:light-dark(#dfe2e7,#2b313b);--track:light-dark(#e6e8ec,#2b313b);--field:light-dark(#0a5cff,#0b3a9c);--trend:light-dark(#0a5cff,#5d95ff);--momentum:light-dark(#e6261f,#ff625a);--liquidity:light-dark(#ffb400,#ffc63a);--risk:light-dark(#00a05a,#2fc87e);--up:light-dark(#00804a,#2fc87e);--down:light-dark(#cf1f19,#ff7a73)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Alexandria,"Segoe UI",Tahoma,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1,h2,h3{line-height:1.2;font-weight:800}h2{font-size:24px}h3{font-size:18px}
+.wrap{max-width:1240px;margin-inline:auto;padding-inline:max(16px,3vw)}
+button,input,select{font:inherit;color:inherit;min-height:44px}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:3px solid var(--trend);outline-offset:2px}
+[hidden]{display:none!important}
+bdi{unicode-bidi:isolate;direction:ltr;display:inline-block;font-variant-numeric:tabular-nums}
+.soft{color:var(--soft);font-size:14px}.up{color:var(--up)}.down{color:var(--down)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--field);color:#fff;padding-block:20px 0}
+.bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 20px;font-size:14px}
+.bar b{font-weight:600}.bar a{color:#fff}
+h1{font-size:clamp(30px,5.4vw,50px);padding-block:22px 8px;max-width:26ch;text-wrap:balance}
+#asof{font-size:15px;padding-bottom:20px}
+#notice{background:#0c0e12;color:#fff;font-size:14px;padding-block:10px}
+#tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+#tabs button{background:#ffffff24;color:#fff;padding:8px 4px 10px;line-height:1.25;font-size:14px;border-radius:8px 8px 0 0}
+#tabs b{display:block;font-size:26px;font-weight:800}
+#tabs [aria-pressed=true]{background:var(--bg);color:var(--ink)}
+#tabs :focus-visible{outline-color:#fff;outline-offset:-4px}
+</style>
+<header>
+  <div class="wrap">
+    <div class="bar"><b>فرز أسهم S&amp;P 500</b><span id="session"></span><a href="../">فلتر الارتكاز</a></div>
+    <h1 id="headline">نجهّز النتائج</h1>
+    <p id="asof">&nbsp;</p>
+    <div id="tabs" role="group" aria-label="تصفية حسب القرار"></div>
+  </div>
+</header>
+<div id="notice" hidden><div class="wrap"></div></div>
+
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr);gap:0 48px;padding-block:20px 48px}
+.tools{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding-bottom:10px}
+input,select{width:100%;background:var(--bg);border:1.5px solid var(--rule);border-radius:8px;padding:6px 12px;font-size:16px}
+#list{list-style:none;margin:0;padding:0}
+#list button{width:100%;display:grid;grid-template-columns:60px minmax(0,1fr) 112px;gap:4px 12px;align-items:center;text-align:start;padding:14px 8px;border-top:1.5px solid var(--rule);line-height:1.35}
+#list .n{font-size:28px;font-weight:800;font-variant-numeric:tabular-nums;grid-row:1/3}
+#list .id{display:flex;align-items:baseline;gap:8px;white-space:nowrap}
+#list .id b,#list .new{flex:none}#list .id b{font-weight:800}#list .id span{overflow:hidden;text-overflow:ellipsis}
+#list .p{text-align:end;font-size:14px;white-space:nowrap}
+.seg{display:flex;gap:3px}.seg i{height:9px;background:var(--track);border-radius:5px}
+.tag{font-size:13px;font-weight:600;padding:2px 10px;border-radius:20px;border:1.5px solid var(--rule);white-space:nowrap;justify-self:end}
+.tag.buy{background:var(--ink);color:var(--bg);border-color:var(--ink)}.tag.watch{border-color:var(--ink)}.tag.avoid{color:var(--soft)}
+#moreRows{width:100%;margin-top:12px;font-weight:600}.new{background:#0a5cff;color:#fff;border-radius:5px;padding:0 7px;font-size:13px;font-weight:600;overflow:visible!important}
+.line{border:1.5px solid var(--rule);border-radius:8px;padding:6px 14px}
+@media(min-width:900px){
+  main{grid-template-columns:380px minmax(0,1fr);padding-top:28px}
+  #list [aria-current=true]{background:light-dark(#eef3ff,#172033)}
+  #back{display:none}
+}
+@media(max-width:899px){body.open #side,body.open header h1,body.open #tabs,body.open #method{display:none}body:not(.open) #detail{display:none}body.open #asof{padding-block:4px 14px}}
+</style>
+<main class="wrap">
+  <section id="side" aria-label="قائمة الأسهم">
+    <div class="tools">
+      <input id="search" type="search" placeholder="ابحث بالرمز أو الاسم" aria-label="ابحث بالرمز أو الاسم" autocomplete="off">
+      <select id="sort" aria-label="الترتيب">
+        <option value="score">الأعلى درجة</option><option value="change">الأكثر ارتفاعاً</option><option value="rvol">الأعلى سيولة</option>
+      </select>
+      <select id="sector" aria-label="القطاع" style="grid-column:1/-1"><option value="">كل القطاعات</option></select>
+    </div>
+    <ul id="list"></ul>
+    <p id="empty" class="soft" hidden>ما فيه سهم يطابق البحث.</p>
+    <p id="errors" class="soft"></p>
+    <button id="moreRows" class="line" type="button" hidden>عرض المزيد</button>
+  </section>
+
+  <style>
+  #detail{display:grid;gap:36px;align-content:start}
+  #back{justify-self:start;padding-inline:0;font-weight:600;margin-bottom:-24px}
+  .top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px 16px}
+  .top h2{font-size:34px}.top .price{font-size:20px;font-weight:600}
+  .top .n{font-size:64px;font-weight:800;line-height:1;text-align:end}.top .n small{font-size:18px;font-weight:600;color:var(--soft)}
+  .top .tag{font-size:15px;padding:4px 14px}
+  #route{width:100%;height:214px;display:block;overflow:visible}
+  #route text{font-size:13px;fill:var(--ink)}#route .s{fill:var(--soft)}#route .pt{font-weight:800}
+  #checks{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:0 32px}
+  #checks li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:10px 0;border-top:1.5px solid var(--rule);line-height:1.4}
+  #checks i{width:14px;height:14px;border-radius:50%;border:3px solid var(--c);align-self:center}#checks .yes i{background:var(--c)}
+  #checks .no{color:var(--soft)}#checks b{font-weight:800}#checks small{display:block;font-size:13px;color:var(--soft)}
+  .levels{display:grid;grid-template-columns:2fr 3fr;margin-top:14px}
+  .levels i{height:12px}.levels i:first-child{background:var(--momentum);border-radius:0 6px 6px 0}.levels i:nth-child(2){background:var(--risk);border-radius:6px 0 0 6px}
+  .marks{display:flex;justify-content:space-between;gap:8px;padding-top:8px;line-height:1.35;font-size:14px}.marks b{display:block;font-size:20px}.marks div:nth-child(2){text-align:center}.marks div:last-child{text-align:end}
+  .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+  #ranges{display:flex;gap:4px}#ranges button{padding-inline:14px;border-radius:8px;font-size:14px}#ranges [aria-pressed=true]{background:var(--ink);color:var(--bg)}
+  #chart{height:clamp(300px,46vh,420px);margin-top:8px}
+  .keys{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;padding-top:8px}.keys span::before{content:"";display:inline-block;width:18px;height:4px;border-radius:2px;background:var(--c);margin-inline-end:6px;vertical-align:middle}
+  .t{width:100%;border-collapse:collapse;margin-top:12px;font-size:15px}.t th,.t td{padding:10px 4px;text-align:start;border-top:1.5px solid var(--rule);line-height:1.35}.t thead th{border:0;color:var(--soft);font-size:13px;font-weight:400}.t tbody th{font-weight:600}
+  @media(max-width:600px){.t{font-size:14px}}
+  </style>
+  <article id="detail" aria-live="polite">
+    <button id="back" type="button">→ كل الأسهم</button>
+    <div>
+      <div class="top"><div><h2 id="dSymbol"></h2><p id="dName" class="soft"></p><p id="dPrice" class="price"></p></div><div><p id="dScore" class="n"></p><p style="text-align:end;margin-top:8px"><span id="dTag" class="tag"></span></p></div></div>
+    </div>
+    <section>
+      <h3>مسار الدرجة</h3>
+      <svg id="route" role="img"></svg>
+      <ul id="checks"></ul>
+    </section>
+    <section>
+      <h3>وقف الخسارة والهدف</h3>
+      <p id="levelNote" class="soft"></p>
+      <div class="levels"><i></i><i></i></div>
+      <div class="marks" id="marks"></div>
+    </section>
+    <section>
+      <div class="head"><h3>حركة السعر</h3><div id="ranges" role="group" aria-label="مدة الشارت"><button type="button" data-n="63">3 أشهر</button><button type="button" data-n="126" aria-pressed="true">6 أشهر</button><button type="button" data-n="252">سنة</button></div></div>
+      <div id="chart" dir="ltr"></div>
+      <p id="chartError" class="soft" hidden></p>
+      <div class="keys"><span style="--c:var(--trend)">EMA 50</span><span style="--c:var(--ink)">SMA 200</span><span style="--c:var(--soft)">نطاق بولنجر</span></div>
+    </section>
+    <section>
+      <h3>لو مشيت على الاستراتيجية آخر سنتين</h3>
+      <p id="testNote" class="soft"></p>
+      <table class="t"><thead><tr><th>الطريقة</th><th>العائد</th><th>أقصى تراجع</th><th>نسبة الربح</th><th>الصفقات</th></tr></thead><tbody id="tests"></tbody></table>
+      <p class="soft" style="margin-top:8px">نسبة الربح للدرجة محسوبة من الصفقات، ولتقاطع EMA من الأيام. التكلفة المفترضة 0.05% لكل عملية.</p>
+    </section>
+  </article>
+</main>
+
+<style>
+#method{border-top:1.5px solid var(--rule);padding-block:44px}
+.cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:24px;margin-block:20px 32px}
+.cats div{border-top:12px solid var(--c);padding-top:12px}.cats b{font-size:40px;font-weight:800;line-height:1.1;display:block}.cats p{font-size:15px;margin-top:6px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px 40px}.facts p{font-size:15px;margin-top:6px;max-width:60ch}
+footer{background:#0c0e12;color:#fff;padding-block:28px;font-size:14px}footer p{max-width:75ch}footer a{color:#fff}
+</style>
+<section id="method">
+  <div class="wrap">
+    <h2>كيف تنحسب الدرجة</h2>
+    <div class="cats">
+      <div style="--c:var(--trend)"><b>30</b><h3>الاتجاه</h3><p>15 إذا السعر فوق EMA 50، و15 إذا EMA 50 فوق SMA 200.</p></div>
+      <div style="--c:var(--momentum)"><b>30</b><h3>الزخم</h3><p>15 إذا RSI بين 45 و68، و15 إذا MACD فوق خط الإشارة.</p></div>
+      <div style="--c:var(--liquidity)"><b>20</b><h3>السيولة</h3><p>20 إذا حجم التداول أعلى من متوسط 20 يوم بـ 1.2 مرة أو أكثر.</p></div>
+      <div style="--c:var(--risk)"><b>20</b><h3>المخاطرة</h3><p>20 إذا السعر في النصف العلوي من نطاق بولنجر وما تجاوز حده الأعلى.</p></div>
+    </div>
+    <div class="facts">
+      <div><h3>القرار</h3><p>75 وأعلى إشارة شراء، من 50 إلى 74 ترقّب، وأقل من 50 تجنّب. الوقف تحت السعر بضعفي ATR، والهدف فوقه بثلاثة أضعاف.</p></div>
+      <div><h3>مقارنة بالاحتفاظ</h3><p id="versus"></p></div>
+      <div><h3>وش ما تشوفه الدرجة</h3><p>الأرباح والأخبار والتقييم والديون كلها خارج الحساب. والنتائج مبنية على إغلاق اليوم، مو السعر اللحظي.</p></div>
+    </div>
+  </div>
+</section>
+<footer><div class="wrap"><p>إشارات فنية آلية للتعلّم والمتابعة، وليست توصية استثمارية. الأداء السابق ما يضمن المستقبل. الشارت من <a href="https://www.tradingview.com/">TradingView</a>. <a id="excel" href="results.xlsx" hidden>تنزيل النتائج Excel</a></p></div></footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const LABEL = {buy: 'إشارة شراء', watch: 'ترقّب', avoid: 'تجنّب'};
+const f = (v, d = 2) => v == null ? '–' : Number(v).toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+const pct = (v, d = 1) => v == null ? '–' : `<bdi class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v > 0 ? '+' : ''}${f(v * 100, d)}%</bdi>`;
+const plain = (v, d = 0) => v == null ? '–' : `<bdi>${f(v * 100, d)}%</bdi>`;
+const b = (v, d = 2) => `<bdi>${f(v, d)}</bdi>`;
+const day = s => new Date(s + 'T12:00:00').toLocaleDateString('ar-u-nu-latn-ca-gregory', {day: 'numeric', month: 'long', year: 'numeric'});
+const stocksWord = n => n === 1 ? 'سهم واحد' : n === 2 ? 'سهمين' : n <= 10 ? `${n} أسهم` : `${n} سهم`;
+
+const RULES = [
+  {key: 'above_ema50', cat: 'trend', pts: 15, short: ['EMA', '50'], name: 'السعر فوق EMA 50', why: s => `${b(s.price)} مقابل ${b(s.ema50)}`},
+  {key: 'ema50_above_sma200', cat: 'trend', pts: 15, short: ['SMA', '200'], name: 'EMA 50 فوق SMA 200', why: s => `${b(s.ema50)} مقابل ${b(s.sma200)}`},
+  {key: 'rsi_ok', cat: 'momentum', pts: 15, short: ['RSI', '14'], name: 'RSI بين 45 و68', why: s => `الحالي ${b(s.rsi, 1)}`},
+  {key: 'macd_ok', cat: 'momentum', pts: 15, short: ['MACD', '12/26'], name: 'MACD فوق خط الإشارة', why: s => `${b(s.macd)} مقابل ${b(s.macd_signal)}`},
+  {key: 'rvol_ok', cat: 'liquidity', pts: 20, short: ['RVOL', '20'], name: 'الحجم 1.2 مرة أو أكثر', why: s => `الحالي ${b(s.rvol)} من المتوسط`},
+  {key: 'bollinger_ok', cat: 'risk', pts: 20, short: ['BB', '20'], name: 'النصف العلوي من بولنجر', why: s => `السعر ${b(s.price)} والنطاق ${b(s.bb_mid)} إلى ${b(s.bb_upper)}`},
+];
+
+const SECTORS = {'Information Technology': 'التقنية', 'Health Care': 'الرعاية الصحية', 'Financials': 'المالية', 'Consumer Discretionary': 'السلع الكمالية', 'Communication Services': 'الاتصالات والإعلام', 'Industrials': 'الصناعة', 'Consumer Staples': 'السلع الأساسية', 'Energy': 'الطاقة', 'Utilities': 'المرافق', 'Real Estate': 'العقار', 'Materials': 'المواد الأساسية'};
+const BASE = location.hostname.endsWith('.github.io') ? `https://raw.githubusercontent.com/${location.hostname.split('.')[0]}/${location.pathname.split('/')[1]}/score-data/` : '';
+const PAGE = 50;
+let data = {stocks: [], errors: []}, filter = null, current = null, span = 126, shown = PAGE;
+const charts = new Map();
+
+function session() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23'}).formatToParts(new Date()).map(x => [x.type, x.value]));
+  const m = p.hour * 60 + +p.minute, open = !/Sat|Sun/.test(p.weekday) && m >= 570 && m < 960;
+  $('session').textContent = open ? 'السوق الأمريكي الآن: وقت الجلسة' : 'السوق الأمريكي الآن: خارج وقت الجلسة';
+}
+
+const isNew = s => s.decision === 'buy' && s.was && s.was !== 'buy';
+function header() {
+  const count = k => data.stocks.filter(s => s.decision === k).length, n = data.stocks.length, buy = count('buy'), fresh = data.stocks.filter(isNew).length;
+  filter ??= buy ? 'buy' : 'all';
+  $('headline').textContent = buy ? `${stocksWord(buy)} عليها إشارة شراء من أصل ${n}`.replace('واحد عليها', 'واحد عليه') : 'ما فيه إشارات شراء اليوم';
+  const dates = data.stocks.map(s => s.date).sort();
+  $('asof').textContent = `حسب إغلاق ${day(dates.at(-1))}` + (fresh ? `، منها ${fresh} دخلت اليوم` : '') + '. يتحدث لحاله بعد كل جلسة.';
+  $('tabs').innerHTML = [['all', 'الكل', n], ['buy', 'شراء', buy], ['watch', 'ترقّب', count('watch')], ['avoid', 'تجنّب', count('avoid')]]
+    .map(([k, t, c]) => `<button type="button" data-k="${k}" aria-pressed="${filter === k}"><b>${c}</b>${t}</button>`).join('');
+  const age = (Date.now() - new Date(data.generated_at)) / 864e5;
+  const note = age > 4.5 ? `تنبيه: آخر تحديث كان قبل ${Math.floor(age)} أيام، فالأرقام قديمة.` : '';
+  $('notice').hidden = !note;
+  $('notice').firstElementChild.textContent = note;
+  $('errors').textContent = data.errors.length ? 'خارج الفرز اليوم لنقص بياناتها: ' + data.errors.map(e => e.symbol).join('، ') : '';
+  const beat = data.stocks.filter(s => s.backtest.score.return > s.backtest.hold.return).length;
+  $('versus').textContent = `في آخر سنتين، استراتيجية الدرجة حققت عائد أعلى من مجرد الاحتفاظ في ${beat} من أصل ${n}. التفاصيل في صفحة كل سهم.`;
+  $('excel').hidden = false; $('excel').href = BASE + 'results.xlsx';
+  const chosen = $('sector').value, sectors = [...new Set(data.stocks.map(s => s.sector))].filter(Boolean).sort((a, b) => (SECTORS[a] ?? a).localeCompare(SECTORS[b] ?? b, 'ar'));
+  $('sector').innerHTML = '<option value="">كل القطاعات</option>' + sectors.map(s => `<option value="${esc(s)}">${esc(SECTORS[s] ?? s)}</option>`).join(''); $('sector').value = chosen;
+}
+
+function visible() {
+  const q = $('search').value.trim().toLowerCase(), key = $('sort').value, sector = $('sector').value;
+  return data.stocks.filter(s => (q || filter === 'all' || s.decision === filter) && (!sector || s.sector === sector) && (s.symbol + ' ' + s.name).toLowerCase().includes(q))
+    .sort((x, y) => y[key] - x[key] || y.rvol - x.rvol || x.symbol.localeCompare(y.symbol));
+}
+
+function list() {
+  const rows = visible();
+  $('empty').hidden = !!rows.length || !data.stocks.length;
+  $('moreRows').hidden = rows.length <= shown;
+  $('list').innerHTML = rows.slice(0, shown).map(s => `<li><button type="button" data-s="${esc(s.symbol)}" aria-current="${s.symbol === current}">
+    <span class="n">${s.score}</span><span class="id"><b><bdi>${esc(s.symbol)}</bdi></b>${isNew(s) ? '<span class="new">جديد</span>' : ''}<span class="soft" dir="ltr">${esc(s.name)}</span></span>
+    <span class="p">${b(s.price)} ${pct(s.change)}</span>
+    <span class="seg" aria-hidden="true">${RULES.map(r => `<i style="flex:${r.pts};${s.checks[r.key] ? `background:var(--${r.cat})` : ''}"></i>`).join('')}</span>
+    <span class="tag ${s.decision}">${LABEL[s.decision]}</span></button></li>`).join('');
+}
+
+function route() {
+  const s = data.stocks.find(x => x.symbol === current), svg = $('route'), w = svg.clientWidth;
+  if (!s || !w) return;
+  const base = 166, k = 1.36, right = w - 14, step = (w - 42) / RULES.length, y = v => base - v * k;
+  const leg = (x, from, pts) => { const rise = pts * k, flat = (step - rise) / 2; return `M${x} ${y(from)}h${-flat}l${-rise} ${-rise}h${-flat}`; };
+  let ghost = '', line = '', dots = '', total = 0, max = 0;
+  RULES.forEach((r, i) => {
+    const x = right - step * i, end = x - step, ok = s.checks[r.key], colour = `var(--${r.cat})`;
+    ghost += leg(x, max, r.pts).replace(i ? /^M[\d.]+ [\d.]+/ : /^$/, '');
+    max += r.pts;
+    line += `<path d="${ok ? leg(x, total, r.pts) : `M${x} ${y(total)}h${-step}`}" stroke="${ok ? colour : 'var(--soft)'}" stroke-width="${ok ? 9 : 3}"/>`;
+    if (ok) total += r.pts;
+    dots += `<circle cx="${end}" cy="${y(total)}" r="${ok ? 8 : 5}" fill="var(--bg)" stroke="${ok ? 'var(--ink)' : 'var(--soft)'}" stroke-width="${ok ? 4 : 2.5}"/>
+      ${ok ? `<text class="pt" x="${end}" y="${y(total) - 16}" text-anchor="middle" direction="ltr">+${r.pts}</text>` : ''}
+      <text x="${end}" y="194" text-anchor="middle" direction="ltr"${ok ? '' : ' class="s"'}>${r.short[0]}</text><text x="${end}" y="210" text-anchor="middle" direction="ltr" class="s">${r.short[1]}</text>`;
+  });
+  svg.innerHTML = `<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${ghost}" stroke="var(--track)" stroke-width="4"/>${line}</g><circle cx="${right}" cy="${base}" r="6" fill="var(--ink)"/>${dots}`;
+  svg.setAttribute('aria-label', `الدرجة ${s.score} من 100: ` + RULES.map(r => `${r.name} ${s.checks[r.key] ? r.pts : 0}`).join('، '));
+}
+
+const colour = name => { const e = document.createElement('i'); e.style.color = `var(--${name})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+let chart = null, drawing = 0;
+async function price() {
+  const s = data.stocks.find(x => x.symbol === current), mine = ++drawing;
+  chart?.remove(); chart = null;
+  $('chartError').hidden = true;
+  const fail = t => { $('chartError').textContent = t; $('chartError').hidden = false; };
+  if (!s) return;
+  if (!self.LightweightCharts) return fail('ما تحمّلت مكتبة الشارت. تأكد من الاتصال ثم حدّث الصفحة.');
+  try {
+    if (!charts.has(s.symbol)) {
+      const r = await fetch(`${BASE}data/${encodeURIComponent(s.symbol)}.json`, {cache: 'no-cache'});
+      if (!r.ok) throw 0;
+      charts.set(s.symbol, await r.json());
+    }
+  } catch { if (mine === drawing) fail('ما قدرت أحمّل بيانات الشارت لهذا السهم.'); return; }
+  if (mine !== drawing) return;
+  const c = charts.get(s.symbol), L = LightweightCharts, rule = colour('rule'), green = colour('risk'), red = colour('momentum');
+  chart = L.createChart($('chart'), {autoSize: true, layout: {background: {color: 'transparent'}, textColor: colour('ink'), fontFamily: 'Alexandria, sans-serif', fontSize: 12},
+    grid: {vertLines: {visible: false}, horzLines: {color: rule}}, rightPriceScale: {borderVisible: false}, timeScale: {borderColor: rule},
+    localization: {locale: 'ar-u-nu-latn-ca-gregory', dateFormat: 'yyyy-MM-dd'}, handleScroll: {vertTouchDrag: false}});
+  const add = (key, col, width) => chart.addLineSeries({color: col, lineWidth: width, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false})
+    .setData(c.date.map((time, i) => c[key][i] == null ? {time} : {time, value: c[key][i]}));
+  add('up', colour('soft'), 1); add('low', colour('soft'), 1);
+  const bars = chart.addCandlestickSeries({upColor: green, wickUpColor: green, borderUpColor: green, downColor: red, wickDownColor: red, borderDownColor: red, priceLineVisible: false});
+  bars.setData(c.date.map((time, i) => ({time, open: c.o[i], high: c.h[i], low: c.l[i], close: c.c[i]})));
+  add('sma200', colour('ink'), 2); add('ema50', colour('trend'), 3);
+  for (const [value, title, col] of [[s.stop, 'الوقف', red], [s.target, 'الهدف', green]]) bars.createPriceLine({price: value, title, color: col, lineWidth: 2, lineStyle: 2, axisLabelVisible: true});
+  zoom();
+}
+function zoom() {
+  for (const e of $('ranges').children) e.setAttribute('aria-pressed', +e.dataset.n === span);
+  const n = charts.get(current)?.date.length;
+  if (chart && n) chart.timeScale().setVisibleLogicalRange({from: Math.max(n - span, 0), to: n + 7});
+}
+
+function detail() {
+  const s = data.stocks.find(x => x.symbol === current);
+  $('detail').style.visibility = s ? '' : 'hidden';
+  if (!s) return;
+  $('dSymbol').innerHTML = `<bdi>${esc(s.symbol)}</bdi>`; $('dName').innerHTML = `<bdi>${esc(s.name)}</bdi>` + (s.sector ? '، ' + esc(SECTORS[s.sector] ?? s.sector) : '');
+  $('dPrice').innerHTML = `${b(s.price)}&ensp;${pct(s.change, 2)}`;
+  $('dScore').innerHTML = `${s.score}<small> من 100</small>`;
+  $('dTag').className = 'tag ' + s.decision; $('dTag').textContent = LABEL[s.decision];
+  $('checks').innerHTML = RULES.map(r => `<li class="${s.checks[r.key] ? 'yes' : 'no'}" style="--c:var(--${r.cat})"><i></i><span>${r.name}<small>${r.why(s)}</small></span><b>${s.checks[r.key] ? r.pts : 0}<small style="display:inline"> / ${r.pts}</small></b></li>`).join('');
+  $('levelNote').textContent = s.decision === 'buy' ? 'محسوبة من آخر إغلاق. المخاطرة 2 مقابل عائد 3.' : 'للاطلاع فقط، لأن السهم ما عليه إشارة شراء حالياً.';
+  $('marks').innerHTML = [['الوقف', s.stop], ['السعر', s.price], ['الهدف', s.target]].map(([t, v], i) => `<div>${t}<b>${b(v)}</b>${i === 1 ? '' : pct(v / s.price - 1)}</div>`).join('');
+  const t = s.backtest;
+  $('testNote').textContent = `من ${day(t.from)} إلى ${day(t.to)}.` + (t.score.open ? ' فيه صفقة ما زالت مفتوحة ومحسوبة بآخر سعر.' : '');
+  $('tests').innerHTML = [['الدرجة من 100', t.score], ['تقاطع EMA 20/50', t.ema], ['شراء واحتفاظ', t.hold]].map(([n, r]) => `<tr><th scope="row">${n}</th><td>${pct(r.return, 0)}</td><td>${plain(r.max_drawdown)}</td><td>${plain(r.win_rate)}</td><td>${r.trades ?? '–'}</td></tr>`).join('');
+  route(); price();
+}
+
+function show() {
+  const wanted = decodeURIComponent(location.hash.slice(1)).toUpperCase(), found = data.stocks.some(s => s.symbol === wanted);
+  const wasOpen = document.body.classList.contains('open');
+  document.body.classList.toggle('open', found);
+  current = found ? wanted : visible()[0]?.symbol ?? data.stocks[0]?.symbol ?? null;
+  list(); detail();
+  if (found && !wasOpen && innerWidth < 900) scrollTo(0, 0);
+}
+
+async function load(first) {
+  try {
+    const r = await fetch(BASE + 'results.json', {cache: 'no-cache'});
+    if (!r.ok) throw 0;
+    const next = await r.json();
+    if (next.generated_at === data.generated_at) return;
+    data = next; charts.clear(); header(); show();
+  } catch {
+    if (!first) return;
+    $('headline').textContent = 'أول فرز للأسهم شغال الحين';
+    $('asof').textContent = 'تطلع النتائج هنا لحالها خلال دقائق.';
+    $('detail').style.visibility = 'hidden';
+  }
+}
+
+$('tabs').onclick = e => { const k = e.target.closest('button')?.dataset.k; if (k) { filter = k; shown = PAGE; header(); list(); } };
+$('search').oninput = $('sort').onchange = $('sector').onchange = () => { shown = PAGE; list(); };
+$('moreRows').onclick = () => { shown += PAGE; list(); };
+$('list').onclick = e => { const s = e.target.closest('button')?.dataset.s; if (s) location.hash = s; };
+$('back').onclick = () => { location.hash = ''; };
+$('ranges').onclick = e => { if (e.target.dataset.n) { span = +e.target.dataset.n; zoom(); } };
+addEventListener('hashchange', show);
+const routeSize = new ResizeObserver(route); routeSize.observe($('route'));
+const theme = new MutationObserver(() => price()); theme.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => price());
+session(); setInterval(session, 30000);
+
+load(true);
+setInterval(load, 300000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+const lib = document.createElement('script');
+lib.src = 'https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js';
+lib.onload = lib.onerror = () => { if (data.stocks.length) price(); };
+document.body.append(lib);
+}
+</script>
+</body>
+</html>

@@ -50,6 +50,8 @@ jobs:
           git commit -qm "update" || exit 0
           git pull -q --rebase && git push -q
       - if: steps.scan.outputs.skip != 'true'
+        run: cp -r score/site site/score || true
+      - if: steps.scan.outputs.skip != 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: site
